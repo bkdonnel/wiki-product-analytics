@@ -1,41 +1,39 @@
 # Implementation Plan
 
-See `README.md` for scope, differentiation strategy, data sources, and stack. This file tracks phased progress.
+See `README.md` for scope, differentiation strategy, data source, and stack. This file tracks phased progress.
 
-## Phase 0 — Ingestion path + project scaffold
-- [ ] Decide: query BigQuery directly via `dbt-bigquery`, or export the public dataset into Snowflake and run dbt there
-- [ ] Set up Snowflake account/warehouse (if exporting) or BigQuery project access
-- [ ] Scaffold dbt project (`dbt init`, folder structure, `profiles.yml` — not committed)
-- [ ] Confirm access to both source datasets:
-  - `firebase-public-project.analytics_153293282` (Flood-It!, primary)
-  - `bigquery-public-data.ga4_obfuscated_sample_ecommerce` (Merchandise Store, stretch)
+## Phase 0 — Snowflake setup, dbt scaffold, ingestion design
+- [ ] Create dedicated Snowflake warehouse/database/schema for this project
+- [ ] Create a dedicated Snowflake service user for CI, with key-pair auth (RSA key pair generated locally; public key registered to the service user; private key stored as a GitHub Actions secret — never committed)
+- [ ] Scaffold dbt project (`dbt init`, folder structure, `profiles.yml` — not committed) pointed at that Snowflake database/schema
+- [ ] Design the ingestion checkpoint: a control table in Snowflake holding the last-processed event timestamp, read/updated by each run
+- [ ] Write the ingestion script: connect to `https://stream.wikimedia.org/v2/stream/recentchange`, resume from the checkpoint (`?since=`), filter out `meta.domain === 'canary'` events, write new events, update the checkpoint, exit
+- [ ] Set up the GitHub Actions scheduled workflow running the ingestion script
 
 ## Phase 1 — Staging models
-- [ ] Flatten nested `event_params` and `user_properties` arrays (`UNNEST`)
-- [ ] One staging model per meaningful event type
-- [ ] dbt tests: not-null/unique on keys, accepted values on `event_name`, freshness
+- [ ] One staging model for `recentchange` events (typed columns, canary events already filtered at ingestion)
+- [ ] Classify `user` as anonymous (IP-pattern match) vs. identified (username)
+- [ ] dbt tests: not-null/unique on keys, accepted values on `type`, freshness
 
 ## Phase 2 — Sessionization
-- [ ] Gap-based session windows per `user_pseudo_id` (session ends after N minutes of inactivity — confirm N against GA4's own default of 30 minutes)
-- [ ] Session-level mart: start/end timestamp, duration, event count, entry/exit event
+- [ ] Gap-based session windows per editor (resolved identity key) per `wiki` (confirm gap threshold — start from GA4's common default of 30 minutes of inactivity)
+- [ ] Session-level mart: start/end timestamp, duration, event count, distinct pages touched, anonymous-vs-identified flag
 
-## Phase 3 — Identity resolution
-- [ ] Map `user_pseudo_id` (anonymous/device-level) to `user_id` (logged-in) where present
-- [ ] Decide handling for users who never log in vs. multi-device same-user cases
+## Phase 3 — Identity segmentation
+- [ ] Editor-level dimension: anonymous vs. identified, first-seen/last-seen
+- [ ] Document the scope limit explicitly in the model/metric docs: this is segmentation, not cross-session stitching of anonymous editors to a later identity (see README's "Honest scope note on identity")
 
 ## Phase 4 — Feature usage / lifecycle metrics
-- [ ] DAU/MAU
-- [ ] Retention cohorts (day/week N retention)
-- [ ] Feature/event adoption by `event_name`
+- [ ] DAU/MAU equivalent (distinct editors per day/month, by wiki)
+- [ ] Edit-type mix (`type`, namespace) over time — feature-usage proxy
+- [ ] Anonymous-vs-identified edit-mix trend
+- [ ] Known-editor retention cohorts (week-N retention from first edit)
 
 ## Phase 5 — Semantic layer
-- [ ] Define standardized metrics (dbt metrics or MetricFlow) for the above so they're queried consistently, not re-derived per dashboard
+- [ ] Define standardized metrics via MetricFlow: `daily_active_editors`, `avg_session_duration`, `pct_anonymous_edits`, `week_n_retention`, `edits_by_type`
+- [ ] Confirm these are queryable via the MetricFlow CLI against the Snowflake project (no dbt Cloud dependency)
 
 ## Phase 6 — Event tracking plan
-- [ ] Document naming conventions, event schemas, and ownership for the events modeled, as a deliverable alongside the dbt docs site
-
-## Phase 7 — Stretch: second app + cross-app identity
-- [ ] Bring in the Merchandise Store ecommerce dataset as a second "app"
-- [ ] Cross-app identity resolution if a shared identifier exists; otherwise document why it doesn't and what would be needed in a real multi-app setup
+- [ ] Document naming conventions, event schema, and ownership for the `recentchange` event contract as modeled here, alongside the dbt docs site
 
 No hard deadline.
